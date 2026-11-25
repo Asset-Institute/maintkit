@@ -9,16 +9,17 @@ from maintkit.time_indexed import TimeIndexed
 
 
 def random_mdp_arrays(S, A, seed, zero_frac=0.3):
+    """Random P (S, A, S) and rewards r (S, A)."""
     rng = np.random.default_rng(seed)
-    P = rng.random((A, S, S)) * (rng.random((A, S, S)) > zero_frac)
-    P[:, np.arange(S), np.arange(S)] += 0.05           # no all-zero rows
+    P = rng.random((S, A, S)) * (rng.random((S, A, S)) > zero_frac)
+    P[np.arange(S), :, np.arange(S)] += 0.05            # no all-zero rows
     P /= P.sum(axis=2, keepdims=True)
-    C = rng.random((S, A)) * 10
-    return P, C
+    r = rng.random((S, A)) * 10
+    return P, r
 
 
 def maintenance_mdp(cost_replace=5.0, cost_fail=50.0):
-    """States 0 (new) .. 3 (failed); actions 0 = continue, 1 = replace.
+    """A cost model (sense="min"): states 0 (new) .. 3 (failed); actions 0 = continue, 1 = replace.
 
     Continue degrades stochastically and costs cost_fail if in the failed
     state; replace returns to new. Replace is not admissible in state 0.
@@ -31,185 +32,194 @@ def maintenance_mdp(cost_replace=5.0, cost_fail=50.0):
     ])
     replace = np.zeros((4, 4))
     replace[1:, 0] = 1.0                                # row 0 left as zeros: inadmissible
-    P = np.stack([cont, replace])
-    C = np.array([[0.0, np.nan], [0.0, cost_replace], [0.0, cost_replace],
+    P = np.stack([cont, replace], axis=1)               # P[s, a, s']
+    c = np.array([[0.0, np.nan], [0.0, cost_replace], [0.0, cost_replace],
                   [cost_fail, cost_replace + 10.0]])
     admissible = np.array([[True, False], [True, True], [True, True], [True, True]])
-    return MDP(P, C, admissible, states=["new", "worn", "bad", "failed"],
+    return MDP(P, c, admissible, sense="min", states=["new", "worn", "bad", "failed"],
                actions=["continue", "replace"])
 
 
 def brute_force(mdp, horizon, discount, terminal, t0=0):
     """Best value per initial state over every deterministic Markov policy."""
     S, A = mdp.n_states, mdp.n_actions
-    best = np.full(S, np.inf)
+    better = np.maximum if mdp.sense == "max" else np.minimum
+    best = np.full(S, -np.inf if mdp.sense == "max" else np.inf)
     for flat in itertools.product(range(A), repeat=S * horizon):
-        rules = np.array(flat).reshape(horizon, S)
+        A_pi = np.array(flat).reshape(horizon, S)
         try:
-            v = mdp.evaluate(TimeIndexed.finite(rules), horizon, discount, terminal, t0)
+            V = mdp.evaluate(TimeIndexed.finite(A_pi), horizon, discount, terminal, t0)
         except ValueError:                              # inadmissible somewhere
             continue
-        best = np.minimum(best, v[0])
+        best = better(best, V[0])
     return best
 
 
 # ---- construction ----------------------------------------------------------
 
 def test_basic_properties():
-    P, C = random_mdp_arrays(3, 2, 0)
-    mdp = MDP(P, C)
+    P, r = random_mdp_arrays(3, 2, 0)
+    mdp = MDP(P, r)
     assert (mdp.n_states, mdp.n_actions) == (3, 2)
     assert mdp.period == 1 and mdp.length is None
     assert mdp.states == (0, 1, 2) and mdp.actions == (0, 1)
+    assert mdp.sense == "max"
 
 
 def test_joint_period_and_length():
-    P, C = random_mdp_arrays(3, 2, 0)
-    P2, C2 = random_mdp_arrays(3, 2, 1)
-    assert MDP(TimeIndexed.periodic([P, P2]), TimeIndexed.periodic([C, C2, C])).period == 6
-    assert MDP(TimeIndexed.periodic([P, P2]), TimeIndexed.finite([C] * 5)).length == 5
+    P, r = random_mdp_arrays(3, 2, 0)
+    P2, r2 = random_mdp_arrays(3, 2, 1)
+    assert MDP(TimeIndexed.periodic([P, P2]), TimeIndexed.periodic([r, r2, r])).period == 6
+    assert MDP(TimeIndexed.periodic([P, P2]), TimeIndexed.finite([r] * 5)).length == 5
 
 
 def test_unwrapped_stack_refused():
-    P, C = random_mdp_arrays(3, 2, 0)
+    P, r = random_mdp_arrays(3, 2, 0)
     with pytest.raises(TypeError, match="periodic.*finite"):
-        MDP(np.stack([P, P]), C)
+        MDP(np.stack([P, P]), r)
 
 
-def test_bad_row_names_action_state_and_step():
-    P, C = random_mdp_arrays(3, 2, 0)
+def test_bad_row_names_state_action_and_step():
+    P, r = random_mdp_arrays(3, 2, 0)
     bad = P.copy()
-    bad[1, 2, 0] += 0.2
-    with pytest.raises(ValueError, match="action 1, state 2 at step 1"):
-        MDP(TimeIndexed.periodic([P, bad]), C)
+    bad[2, 1, 0] += 0.2
+    with pytest.raises(ValueError, match="state 2, action 1 at step 1"):
+        MDP(TimeIndexed.periodic([P, bad]), r)
 
 
 def test_shape_mismatches():
-    P, C = random_mdp_arrays(3, 2, 0)
-    with pytest.raises(ValueError, match="costs must have shape"):
-        MDP(P, C.T)
-    with pytest.raises(ValueError, match=r"\(A, S, S\)"):
-        MDP(np.ones((2, 3, 4)) / 4, C)
+    P, r = random_mdp_arrays(3, 2, 0)
+    with pytest.raises(ValueError, match="r must have shape"):
+        MDP(P, r.T)
+    with pytest.raises(ValueError, match=r"\(S, A, S\)"):
+        MDP(np.ones((3, 2, 4)) / 4, r)
     with pytest.raises(ValueError, match="admissible must have shape"):
-        MDP(P, C, np.ones((2, 3), dtype=bool))
+        MDP(P, r, np.ones((2, 3), dtype=bool))
 
 
 def test_admissible_must_be_boolean_and_leave_an_action():
-    P, C = random_mdp_arrays(3, 2, 0)
+    P, r = random_mdp_arrays(3, 2, 0)
     with pytest.raises(TypeError, match="boolean"):
-        MDP(P, C, np.ones((3, 2)))
+        MDP(P, r, np.ones((3, 2)))
     mask = np.ones((3, 2), dtype=bool)
     mask[1] = False
     with pytest.raises(ValueError, match="state 1 has no admissible action"):
-        MDP(P, C, mask)
+        MDP(P, r, mask)
 
 
-def test_inadmissible_rows_and_costs_are_not_validated():
+def test_inadmissible_rows_and_rewards_are_not_validated():
     mdp = maintenance_mdp()                             # zero row and nan cost for replace in "new"
     assert mdp.n_states == 4
 
 
-def test_non_finite_cost_on_admissible_pair_refused():
-    P, C = random_mdp_arrays(3, 2, 0)
-    C[0, 1] = np.inf
+def test_non_finite_reward_on_admissible_pair_refused():
+    P, r = random_mdp_arrays(3, 2, 0)
+    r[0, 1] = np.inf
     with pytest.raises(ValueError, match="not finite"):
-        MDP(P, C)
+        MDP(P, r)
 
 
-def test_per_transition_costs_reduce_to_expected():
+def test_per_transition_rewards_reduce_to_expected():
     P, _ = random_mdp_arrays(3, 2, 4)
-    c3 = np.random.default_rng(9).random((2, 3, 3))
-    c3[P == 0] = np.nan                                 # impossible transitions may be undefined
-    mdp = MDP(P, c3)
-    expected = np.nansum(P * c3, axis=2).T
-    np.testing.assert_allclose(mdp.costs[0], expected)
+    r3 = np.random.default_rng(9).random((3, 2, 3))
+    r3[P == 0] = np.nan                                 # impossible transitions may be undefined
+    mdp = MDP(P, r3)
+    np.testing.assert_allclose(mdp.r[0], np.nansum(P * r3, axis=2))   # sum_s' P(s'|s,a) r(s,a,s')
 
 
 def test_sense_validated():
-    P, C = random_mdp_arrays(3, 2, 0)
+    P, r = random_mdp_arrays(3, 2, 0)
     with pytest.raises(ValueError, match="sense"):
-        MDP(P, C, sense="minimise")
+        MDP(P, r, sense="minimise")
 
 
 # ---- solve -----------------------------------------------------------------
 
 @pytest.mark.parametrize("seed, discount", [(0, 1.0), (1, 0.9), (2, 0.5)])
 def test_solve_matches_brute_force_constant(seed, discount):
-    P, C = random_mdp_arrays(3, 2, seed)
-    mdp = MDP(P, C)
-    terminal = np.array([1.0, -2.0, 4.0])
-    sol = mdp.solve(3, discount, terminal)
-    np.testing.assert_allclose(sol.values[0], brute_force(mdp, 3, discount, terminal))
+    P, r = random_mdp_arrays(3, 2, seed)
+    mdp = MDP(P, r)
+    r_T = np.array([1.0, -2.0, 4.0])
+    sol = mdp.solve(3, discount, r_T)
+    np.testing.assert_allclose(sol.V[0], brute_force(mdp, 3, discount, r_T))
 
 
 @pytest.mark.parametrize("t0", [0, 1, 2])
 def test_solve_matches_brute_force_periodic(t0):
-    P0, C0 = random_mdp_arrays(3, 2, 10)
-    P1, C1 = random_mdp_arrays(3, 2, 11)
-    mdp = MDP(TimeIndexed.periodic([P0, P1]), TimeIndexed.periodic([C0, C1, C0 + 1]))
+    P0, r0 = random_mdp_arrays(3, 2, 10)
+    P1, r1 = random_mdp_arrays(3, 2, 11)
+    mdp = MDP(TimeIndexed.periodic([P0, P1]), TimeIndexed.periodic([r0, r1, r0 + 1]))
     sol = mdp.solve(3, 0.95, t0=t0)
-    np.testing.assert_allclose(sol.values[0], brute_force(mdp, 3, 0.95, None, t0))
+    np.testing.assert_allclose(sol.V[0], brute_force(mdp, 3, 0.95, None, t0))
 
 
 def test_solve_with_admissibility_matches_brute_force():
     mdp = maintenance_mdp()
     sol = mdp.solve(3, 1.0)
-    np.testing.assert_allclose(sol.values[0], brute_force(mdp, 3, 1.0, None))
+    np.testing.assert_allclose(sol.V[0], brute_force(mdp, 3, 1.0, None))
     assert np.all(sol.policy.window(0, 3)[:, 0] == 0)   # never "replace" a new unit
 
 
 def test_evaluating_optimal_policy_reproduces_values():
-    P, C = random_mdp_arrays(4, 3, 5)
-    mdp = MDP(TimeIndexed.periodic([P, P[::-1]]), C)
+    P, r = random_mdp_arrays(4, 3, 5)
+    mdp = MDP(TimeIndexed.periodic([P, P[::-1]]), r)
     sol = mdp.solve(6, 0.9, np.arange(4.0), t0=1)
-    np.testing.assert_allclose(mdp.evaluate(sol.policy, 6, 0.9, np.arange(4.0), t0=1), sol.values)
+    np.testing.assert_allclose(mdp.evaluate(sol.policy, 6, 0.9, np.arange(4.0), t0=1), sol.V)
 
 
-def test_q_values_consistent_with_values_and_policy():
-    mdp = maintenance_mdp()
-    sol = mdp.solve(5)
-    assert sol.q_values.shape == (5, 4, 2)
-    np.testing.assert_allclose(sol.q_values.min(axis=2), sol.values[:5])
-    assert np.isinf(sol.q_values[:, 0, 1]).all()        # inadmissible marked inf
+def test_q_consistent_with_values_and_policy():
+    P, r = random_mdp_arrays(4, 3, 12)
+    sol = MDP(P, r).solve(5, 0.9)
+    assert sol.Q.shape == (5, 4, 3)
+    np.testing.assert_allclose(sol.Q.max(axis=2), sol.V[:5])
+    chosen = np.take_along_axis(sol.Q, sol.policy.steps[..., None], axis=2)[..., 0]
+    np.testing.assert_allclose(chosen, sol.V[:5])
 
 
-def test_maximise_is_minimise_of_negated():
-    P, C = random_mdp_arrays(3, 2, 6)
-    lo = MDP(P, C).solve(4, 0.9, np.ones(3))
-    hi = MDP(P, -C, sense="max").solve(4, 0.9, -np.ones(3))
-    np.testing.assert_allclose(hi.values, -lo.values)
+def test_cost_model_q_marks_inadmissible_as_plus_inf():
+    sol = maintenance_mdp().solve(5)
+    np.testing.assert_allclose(sol.Q.min(axis=2), sol.V[:5])
+    assert np.all(sol.Q[:, 0, 1] == np.inf)
+
+
+def test_minimising_costs_is_maximising_negated_rewards():
+    P, c = random_mdp_arrays(3, 2, 6)
+    lo = MDP(P, c, sense="min").solve(4, 0.9, np.ones(3))
+    hi = MDP(P, -c).solve(4, 0.9, -np.ones(3))
+    np.testing.assert_allclose(hi.V, -lo.V)
+    np.testing.assert_allclose(hi.Q, -lo.Q)
     np.testing.assert_array_equal(hi.policy.steps, lo.policy.steps)
 
 
 def test_zero_discount_is_myopic():
-    P, C = random_mdp_arrays(3, 2, 7)
-    sol = MDP(P, C).solve(2, discount=0.0)
-    np.testing.assert_allclose(sol.values[0], C.min(axis=1))
+    P, r = random_mdp_arrays(3, 2, 7)
+    sol = MDP(P, r).solve(2, discount=0.0)
+    np.testing.assert_allclose(sol.V[0], r.max(axis=1))
 
 
 def test_zero_horizon_returns_terminal():
-    P, C = random_mdp_arrays(3, 2, 0)
-    sol = MDP(P, C).solve(0, terminal=[1.0, 2.0, 3.0])
-    np.testing.assert_array_equal(sol.values, [[1.0, 2.0, 3.0]])
+    P, r = random_mdp_arrays(3, 2, 0)
+    sol = MDP(P, r).solve(0, terminal=[1.0, 2.0, 3.0])
+    np.testing.assert_array_equal(sol.V, [[1.0, 2.0, 3.0]])
     assert sol.policy is None
 
 
 def test_ties_go_to_lowest_action():
-    P = np.stack([np.eye(2), np.eye(2)])
+    P = np.stack([np.eye(2), np.eye(2)], axis=1)        # both actions stay put
     sol = MDP(P, np.zeros((2, 2))).solve(3)
     np.testing.assert_array_equal(sol.policy.steps, 0)
 
 
 def test_solve_horizon_checks():
-    P, C = random_mdp_arrays(3, 2, 0)
-    mdp = MDP(TimeIndexed.finite([P, P, P]), C)
+    P, r = random_mdp_arrays(3, 2, 0)
+    mdp = MDP(TimeIndexed.finite([P, P, P]), r)
     assert mdp.solve(2, t0=1).horizon == 2
-    with pytest.raises(ValueError, match="transitions"):
+    with pytest.raises(ValueError, match="only defined for t < 3"):
         mdp.solve(3, t0=1)
-    with pytest.raises(ValueError, match="not implemented"):
-        MDP(P, C).solve(None)
+    with pytest.raises(ValueError, match="discount < 1"):
+        MDP(P, r).solve(None)
     with pytest.raises(ValueError, match="discount"):
-        MDP(P, C).solve(2, discount=1.5)
+        MDP(P, r).solve(2, discount=1.5)
 
 
 def test_solution_policy_is_finite_time_indexed():
@@ -219,24 +229,24 @@ def test_solution_policy_is_finite_time_indexed():
 
 
 def test_maintenance_policy_is_a_control_limit():
-    # Long horizon, so the first decision rule is close to stationary: once
-    # replacement is worth it, it stays worth it in every worse state.
-    rule = maintenance_mdp().solve(50, 0.95).policy[0]
-    assert rule[0] == 0
-    switch = np.argmax(rule == 1)
-    assert switch > 0 and np.all(rule[switch:] == 1)
+    # Long horizon, so the first decision function is close to stationary:
+    # once replacement is worth it, it stays worth it in every worse state.
+    A_0 = maintenance_mdp().solve(50, 0.95).policy[0]
+    assert A_0[0] == 0
+    switch = np.argmax(A_0 == 1)
+    assert switch > 0 and np.all(A_0[switch:] == 1)
 
 
 # ---- evaluate, policies ------------------------------------------------------
 
 def test_evaluate_stationary_policy_from_plain_array():
-    P, C = random_mdp_arrays(3, 2, 8)
-    mdp = MDP(P, C)
-    d = np.array([1, 0, 1])
-    v = mdp.evaluate(d, 2, 0.9)
-    rows = np.arange(3)
-    Pd, cd = P[d, rows], C[rows, d]
-    np.testing.assert_allclose(v[0], cd + 0.9 * Pd @ cd)
+    P, r = random_mdp_arrays(3, 2, 8)
+    mdp = MDP(P, r)
+    A_pi = np.array([1, 0, 1])
+    V = mdp.evaluate(A_pi, 2, 0.9)
+    s = np.arange(3)
+    P_pi, r_pi = P[s, A_pi], r[s, A_pi]
+    np.testing.assert_allclose(V[0], r_pi + 0.9 * P_pi @ r_pi)
 
 
 def test_evaluate_rejects_bad_policies():
@@ -251,31 +261,31 @@ def test_evaluate_rejects_bad_policies():
         mdp.evaluate(TimeIndexed.finite([np.zeros(4, dtype=int)] * 2), 3)
 
 
-def test_policy_costs():
+def test_policy_rewards():
     mdp = maintenance_mdp()
-    c = mdp.policy_costs(np.array([0, 1, 1, 1]))
-    np.testing.assert_allclose(c[0], [0.0, 5.0, 5.0, 15.0])
+    r_pi = mdp.policy_rewards(np.array([0, 1, 1, 1]))
+    np.testing.assert_allclose(r_pi[0], [0.0, 5.0, 5.0, 15.0])   # costs, in the user's units
 
 
 # ---- induced chain ----------------------------------------------------------
 
 def test_induced_chain_rows_come_from_chosen_actions():
     mdp = maintenance_mdp()
-    d = np.array([0, 0, 1, 1])
-    chain = mdp.induced_chain(d)
-    P = mdp.transitions[0]
-    np.testing.assert_allclose(chain.transitions[0], np.stack([P[di, i] for i, di in enumerate(d)]))
+    A_pi = np.array([0, 0, 1, 1])
+    chain = mdp.induced_chain(A_pi)
+    P = mdp.P[0]
+    np.testing.assert_allclose(chain.transitions[0], np.stack([P[s, a] for s, a in enumerate(A_pi)]))
     assert chain.states == mdp.states and chain.is_homogeneous
 
 
 def test_induced_chain_period_combines():
-    P0, C = random_mdp_arrays(3, 2, 1)
+    P0, r = random_mdp_arrays(3, 2, 1)
     P1, _ = random_mdp_arrays(3, 2, 2)
-    mdp = MDP(TimeIndexed.periodic([P0, P1]), C)
+    mdp = MDP(TimeIndexed.periodic([P0, P1]), r)
     policy = TimeIndexed.periodic([np.array([0, 1, 0]), np.array([1, 1, 0]), np.array([0, 0, 1])])
     chain = mdp.induced_chain(policy, t0=1)
     assert chain.period == 6
-    np.testing.assert_allclose(chain.transitions[0], P1[[0, 1, 0], [0, 1, 2]])   # model time 1
+    np.testing.assert_allclose(chain.transitions[0], P1[[0, 1, 2], [0, 1, 0]])   # model time 1
     finite = mdp.induced_chain(mdp.solve(4).policy)
     assert finite.length == 4
 
@@ -290,18 +300,18 @@ def test_simulated_cost_matches_evaluation():
     sol = mdp.solve(8, 1.0)
     chain = mdp.induced_chain(sol.policy)
     paths = chain.simulate("worn", 8, n_paths=20000, rng=2)
-    costs = mdp.policy_costs(sol.policy)
-    totals = sum(costs[k][paths[:, k]] for k in range(8))
+    r_pi = mdp.policy_rewards(sol.policy)
+    totals = sum(r_pi[k][paths[:, k]] for k in range(8))
     se = totals.std() / np.sqrt(len(totals))
-    assert abs(totals.mean() - sol.values[0, 1]) < 5 * se
+    assert abs(totals.mean() - sol.V[0, 1]) < 5 * se
 
 
 def test_long_run_behaviour_of_optimal_stationary_rule():
     # The chain under the near-stationary rule is a repairable degradation
     # chain: irreducible, so availability = 1 - pi(failed) is well defined.
     mdp = maintenance_mdp()
-    rule = mdp.solve(50, 0.95).policy[0]
-    chain = mdp.induced_chain(rule)
+    A_0 = mdp.solve(50, 0.95).policy[0]
+    chain = mdp.induced_chain(A_0)
     assert chain.is_irreducible()
     pi = chain.stationary_distribution()
     assert abs(pi.sum() - 1) < 1e-12 and pi[3] < 0.2
