@@ -16,7 +16,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from maintkit.distributions import Gamma
-from maintkit.gamma_process import Gamma_Process
+from maintkit.gamma_process import (
+    CustomGammaProcess,
+    HomogeneousGammaProcess,
+    PowerLawGammaProcess,
+)
 from maintkit.inference import ConvergenceWarning
 
 # These fits use finite-difference gradients, so BFGS stops on "precision loss"
@@ -85,22 +89,26 @@ def example_4_fit_interval():
 
 
 # ================================================================= the process
+# Increments over (t0, t0+w] are Gamma(v(t0+w) - v(t0), scale=theta), with
+# rate beta = 1/theta. HomogeneousGammaProcess has v(t) = a*t, so increments
+# depend only on w; PowerLawGammaProcess has v(t) = a*t**b, so they also
+# depend on the age t0.
 
 def example_5_simulate():
     """Wear accumulates on 20 units. Increments are Gamma, so paths never
     go down -- the point of using this process for degradation.
     """
     print("\n--- 5. Simulating degradation ---")
-    wear = Gamma_Process(alpha=0.8, beta=2.0)     # f(t) = alpha*t
+    wear = HomogeneousGammaProcess(a=0.8, theta=2.0)     # v(t) = a*t
     times = np.linspace(0.0, 50.0, 51)
-    paths = wear.simulate(times.tolist(), num_samples=20)
+    paths = wear.simulate(times, num_samples=20, random_state=rng)
 
     print(f"mean wear at t=50:  simulated {paths[:, -1].mean():.1f}, "
-          f"theory {wear.beta*wear.shape(50.0):.1f}")
+          f"theory {wear.mean(50.0):.1f}  (rate a*theta = {wear.mean_rate:.2f}/h)")
 
     plt.figure(figsize=(7, 4))
     plt.plot(times, paths.T, color="0.7", lw=0.8)
-    plt.plot(times, wear.beta*wear.shape(times), "r-", lw=2, label=r"$\beta f(t)$")
+    plt.plot(times, wear.mean(times), "r-", lw=2, label=r"$\theta\, v(t)$")
     plt.xlabel("time (h)"); plt.ylabel("wear")
     plt.title("Gamma process: 20 units")
     plt.legend(); plt.tight_layout()
@@ -108,41 +116,41 @@ def example_5_simulate():
 
 
 def example_6_fit_process(times, paths):
-    """Recover the parameters from the inspection records."""
+    """Recover the parameters from the inspection records. The homogeneous
+    fit is a one-dimensional profile likelihood, not a general optimiser.
+    """
     print("\n--- 6. Fitting the process ---")
     t = [times.tolist()]*paths.shape[0]
     x = [p.tolist() for p in paths]
 
-    result = Gamma_Process().fit(t, x)
+    result = HomogeneousGammaProcess().fit(t, x)
     print(result.summary())
-    print("truth: alpha = 0.8, beta = 2.0")
+    print("truth: a = 0.8, theta = 2.0")
 
 
 def example_7_accelerating():
     """Wear that speeds up with age needs a non-linear shape. Compare
-    f(t) = a*t**b against the linear f(t) = alpha*t by likelihood ratio.
+    v(t) = a*t**b against the linear v(t) = a*t by likelihood ratio.
     """
     print("\n--- 7. Accelerating wear ---")
-
-    def power(t, a, b):
-        return a*t**b
-
-    truth = Gamma_Process(alpha=[0.5, 1.6], beta=1.5)
-    truth.shape_function(power)
+    truth = PowerLawGammaProcess(a=0.5, b=1.6, theta=1.5)
     times = np.linspace(0.0, 20.0, 41)
-    paths = truth.simulate(times.tolist(), num_samples=40)
+    paths = truth.simulate(times, num_samples=40, random_state=rng)
     t = [times.tolist()]*40
     x = [p.tolist() for p in paths]
 
-    model = Gamma_Process()
-    model.shape_function(power)
-    fitted = model.fit(t, x)
+    fitted = PowerLawGammaProcess().fit(t, x)
     print(fitted.summary())
-    print("truth: a = 0.5, b = 1.6, beta = 1.5")
+    print("truth: a = 0.5, b = 1.6, theta = 1.5")
 
-    linear = Gamma_Process().fit(t, x)
+    linear = HomogeneousGammaProcess().fit(t, x)
     print(f"\nlikelihood ratio vs the linear shape: {2*(linear.nnlf - fitted.nnlf):.1f}")
     print("large values favour the power law (1 extra parameter)")
+
+    # Any other shape law can be supplied as a function f(t, *alpha).
+    custom = CustomGammaProcess(lambda t, a, b: a*t**b).fit(t, x)
+    print(f"same model through CustomGammaProcess: nnlf {custom.nnlf:.3f} "
+          f"vs {fitted.nnlf:.3f}")
 
 
 def example_8_threshold():
@@ -150,17 +158,22 @@ def example_8_threshold():
     lifetime distribution, which is what Examples 1-4 would be fitting.
     """
     print("\n--- 8. From degradation to a failure time ---")
-    wear = Gamma_Process(alpha=0.8, beta=2.0)
+    wear = HomogeneousGammaProcess(a=0.8, theta=2.0)
     threshold = 60.0
     times = np.linspace(1.0, 80.0, 200)
 
-    # P(failed by t) = P(X(t) > L) = 1 - F(L)
-    failed = np.array([1.0 - wear.transition_distribution(threshold, ti, 0.0)
-                       for ti in times])
+    # P(failed by t) = P(X(t) >= L), the upper incomplete gamma function
+    failed = wear.first_passage_cdf(threshold, times)
 
     median = times[np.searchsorted(failed, 0.5)]
     print(f"threshold {threshold:.0f}: median life {median:.0f} h, "
-          f"P(fail by 40 h) = {failed[np.searchsorted(times, 40.0)]:.3f}")
+          f"P(fail by 40 h) = {wear.first_passage_cdf(threshold, 40.0):.3f}")
+
+    # For accelerating wear the risk over the next 10 h depends on the age.
+    aging = PowerLawGammaProcess(a=0.5, b=1.6, theta=1.5)
+    for t0 in (0.0, 10.0, 20.0):
+        print(f"power law, wear 20 at age {t0:4.0f} h: "
+              f"P(fail within 10 h) = {aging.first_passage_cdf(threshold, 10.0, x0=20.0, t0=t0):.3f}")
 
     plt.figure(figsize=(7, 4))
     plt.plot(times, failed, lw=2)
