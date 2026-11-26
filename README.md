@@ -3,7 +3,7 @@
 Reliability analysis and maintenance optimization toolkit.
 
 `maintkit` collects failure-time modelling, recurrent-event (Poisson process)
-models, imperfect-maintenance models, degradation (Wiener) models, maintenance
+models, imperfect-maintenance models, degradation (Wiener and gamma process) models, maintenance
 optimization, and nonparametric estimators / probability plotting into a single
 installable Python package. It builds on `scipy.stats`, adding censoring-aware
 maximum-likelihood fitting and reliability-specific methods (reliability,
@@ -46,16 +46,17 @@ a_hat, b_hat = res.params
 ```
 src/maintkit/
     distributions.py            # Exponential, Weibull, ReliabilityFromHazard + frozen wrappers
-    poisson_process.py          # PoissonProcess, PowerLawNHPP
+    poisson_process.py          # PoissonProcess, HomogeneousPoissonProcess, PowerLawNHPP
     imperfect_maintenance.py    # ProportionalAgeReduction
     maintenance_optimization.py # IntervalReplacement
     probability_plotting.py     # ecdf, kaplan_meier, empirical_mean_cumulative_function, Weibull plots
     wiener.py                   # Wiener, RegulatedBrownianMotion degradation models
+    gamma_process.py            # GammaProcess, HomogeneousGammaProcess, PowerLawGammaProcess, CustomGammaProcess
     inference.py                # fit_mle, FitResult -- the shared MLE machinery
     transforms.py               # Log, Logit, Composite parameter transforms
     utilities.py                # small shared helpers
 tests/                          # pytest regression + core tests
-examples/                       # Jupyter notebooks
+examples/                       # Jupyter notebooks and scripts
 legacy/matlab/                  # original MATLAB implementation (deprecated)
 ```
 
