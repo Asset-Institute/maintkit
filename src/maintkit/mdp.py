@@ -484,6 +484,48 @@ class MDP:
         P_pi = lambda P_k, A_k: P_k[s, A_k, :]
         return MarkovChain(TimeIndexed.map(P_pi, P, policy), states=self.states, atol=self.atol)
 
+    def distribution(self, policy, pi0, horizon, t0=0):
+        """State distributions under ``policy`` over ``horizon`` steps from time ``t0``.
+
+        The same as ``induced_chain(policy, t0).distribution(pi0, horizon)``,
+        but ``P^pi_k`` is formed one step at a time instead of storing the
+        whole induced chain, which matters for a long finite policy on a
+        large state space.
+
+        Parameters
+        ----------
+        policy : TimeIndexed or array_like (S,)
+            ``policy[k]`` is the decision function at step ``k`` (time ``t0 + k``).
+        pi0 : array_like (S,)
+            Distribution of the state at time ``t0``.
+        horizon : int
+            Number of transitions.
+        t0 : int
+            Model time of the first decision.
+
+        Returns
+        -------
+        ndarray (horizon + 1, S)
+            Row ``k`` is the distribution of the state at step ``k``, before
+            the decision taken there.
+        """
+        if horizon is None:
+            raise ValueError("distribution needs a finite horizon")
+        policy = self._policy(policy)
+        horizon, t0 = self._check(horizon, t0)
+        check_horizon(policy, horizon, 0, name="policy")
+        self._check_admissible(policy, horizon, t0)
+        pi0 = np.asarray(pi0, dtype=float)
+        if pi0.shape != (self.n_states,) or np.any(pi0 < 0) or abs(pi0.sum() - 1.0) > self.atol:
+            raise ValueError(f"pi0 must be a probability vector of length {self.n_states}")
+
+        s = np.arange(self.n_states)
+        out = np.empty((horizon + 1, self.n_states))
+        out[0] = pi0
+        for k in range(horizon):
+            out[k + 1] = out[k] @ self.P[t0 + k][s, policy[k], :]    # pi_{k+1} = pi_k P^pi_k
+        return out
+
     def policy_rewards(self, policy, t0=0):
         """TimeIndexed of ``r^pi_k(s) = r_{t0+k}(s, A^pi_k(s))`` (costs, for ``sense="min"``)."""
         policy = self._policy(policy)

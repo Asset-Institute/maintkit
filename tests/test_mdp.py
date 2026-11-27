@@ -315,3 +315,45 @@ def test_long_run_behaviour_of_optimal_stationary_rule():
     assert chain.is_irreducible()
     pi = chain.stationary_distribution()
     assert abs(pi.sum() - 1) < 1e-12 and pi[3] < 0.2
+
+
+# ---- distribution without the induced chain ----------------------------------
+
+def periodic_mdp():
+    P0, r = random_mdp_arrays(4, 3, 21)
+    P1, _ = random_mdp_arrays(4, 3, 22)
+    P2, _ = random_mdp_arrays(4, 3, 23)
+    return MDP(TimeIndexed.periodic([P0, P1, P2]), r)
+
+
+@pytest.mark.parametrize("t0", [0, 2])
+def test_distribution_matches_induced_chain(t0):
+    mdp = periodic_mdp()
+    policy = mdp.solve(7, 0.9, t0=t0).policy
+    pi0 = np.array([0.1, 0.2, 0.3, 0.4])
+    expected = mdp.induced_chain(policy, t0=t0).distribution(pi0, 7)
+    np.testing.assert_allclose(mdp.distribution(policy, pi0, 7, t0=t0), expected, rtol=1e-13)
+
+
+def test_distribution_gives_the_expected_cost():
+    mdp = maintenance_mdp()
+    terminal = np.array([0.0, 1.0, 3.0, 20.0])
+    sol = mdp.solve(6, 1.0, terminal)
+    D = mdp.distribution(sol.policy, [1.0, 0.0, 0.0, 0.0], 6)
+    s = np.arange(4)
+    cost = sum(D[k] @ mdp.r[k][s, sol.policy[k]] for k in range(6)) + D[6] @ terminal
+    assert cost == pytest.approx(sol.V[0, 0], rel=1e-12)
+
+
+def test_distribution_checks_its_arguments():
+    mdp = maintenance_mdp()
+    policy = mdp.solve(3).policy
+    pi0 = [1.0, 0.0, 0.0, 0.0]
+    with pytest.raises(ValueError, match="policy"):
+        mdp.distribution(policy, pi0, 4)                    # policy too short
+    with pytest.raises(ValueError, match="not admissible"):
+        mdp.distribution(np.array([1, 1, 1, 1]), pi0, 2)
+    with pytest.raises(ValueError, match="probability vector"):
+        mdp.distribution(policy, [0.5, 0.0, 0.0, 0.0], 2)
+    with pytest.raises(ValueError, match="finite horizon"):
+        mdp.distribution(np.array([0, 0, 0, 0]), pi0, None)
