@@ -366,13 +366,6 @@ def test_evaluate_matches_induced_chain_analysis():
 
 # ---- errors and warnings ---------------------------------------------------
 
-def test_infinite_horizon_needs_discount_below_one():
-    with pytest.raises(ValueError, match="discount < 1"):
-        maintenance_mdp().solve(None)
-    with pytest.raises(ValueError, match="discount < 1"):
-        maintenance_mdp().evaluate(np.array([0, 0, 1, 1]), None, 1.0)
-
-
 def test_infinite_horizon_needs_repeating_model():
     P, r = random_mdp_arrays(3, 2, 0)
     mdp = MDP(TimeIndexed.finite([P, P]), r)

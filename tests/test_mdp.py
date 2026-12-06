@@ -216,8 +216,6 @@ def test_solve_horizon_checks():
     assert mdp.solve(2, t0=1).horizon == 2
     with pytest.raises(ValueError, match="only defined for t < 3"):
         mdp.solve(3, t0=1)
-    with pytest.raises(ValueError, match="discount < 1"):
-        MDP(P, r).solve(None)
     with pytest.raises(ValueError, match="discount"):
         MDP(P, r).solve(2, discount=1.5)
 

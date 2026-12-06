@@ -7,9 +7,10 @@ Notation follows the notes "Periodic Markov Decision Processes" (labels such as
   shape ``(S, A)``. Either may be constant, periodic or finite in time (see
   :class:`maintkit.time_indexed.TimeIndexed`); a plain array is constant.
 * ``A_k(s)``, the admissible actions, is a boolean ``(S, A)`` array.
-* The default is to *maximise* expected total (discounted) reward. Pass
-  ``sense="min"`` when ``r`` holds costs: internally the costs are negated and
-  every algorithm runs in the maximisation form of the notes.
+* The default is to *maximise* expected total (discounted) reward; over an
+  infinite horizon with ``discount = 1``, the long-run average reward (gain)
+  per step. Pass ``sense="min"`` when ``r`` holds costs: internally the costs
+  are negated and every algorithm runs in the maximisation form of the notes.
 * Inadmissible pairs get ``r(s, a) = -inf`` (in maximisation form), so ``max``
   and ``argmax`` never select them.
 * Time: decision epoch ``k``, horizon ``T`` (``horizon`` argument, None for
@@ -38,6 +39,10 @@ __all__ = ["MDP", "MDPSolution"]
 # rounding cannot make the iteration cycle between equally good policies.
 _TIE_RTOL = 1e-10
 
+# alpha in the aperiodicity transformation alpha I + (1 - alpha) Phi used by
+# average-reward value iteration (eq:avg_vi_update).
+_APERIODIC = 0.5
+
 
 @dataclass(frozen=True)
 class MDPSolution:
@@ -63,6 +68,16 @@ class MDPSolution:
       (constant when ``N = 1``).
     * ``Q`` is ``(N, S, A)``, formed with ``V[tau + 1 mod N]``.
 
+    Average reward (``horizon`` is None, ``discount = 1``), period ``N``:
+
+    * ``g`` is ``(N, S)``: the gain (long-run average reward per step) of
+      ``policy`` from state ``s`` at phase ``tau``; it is constant when the
+      model is unichain.
+    * ``V`` is ``(N, S)``: the bias ``h`` of ``policy``, normalised so that
+      ``P*~ h~ = 0`` on the stationary embedding. Both value and policy
+      iteration return the exact ``g`` and ``h`` of the policy they return.
+    * ``Q`` is ``(N, S, A)``: ``Q[tau, s, a] = r_tau(s, a) + sum_s' P_tau(s'|s, a) V[tau + 1 mod N](s')``.
+
     Inadmissible pairs have ``Q = -inf`` (``+inf`` for ``sense="min"``).
     """
 
@@ -73,6 +88,7 @@ class MDPSolution:
     t0: int
     discount: float
     iterations: int = None
+    g: np.ndarray = None
 
 
 class MDP:
@@ -235,13 +251,8 @@ class MDP:
             horizon, t0 = check_horizon(seq, horizon, t0, name=name)
         return horizon, t0
 
-    def _check_infinite(self, gamma, terminal, t0):
+    def _check_infinite(self, terminal, t0):
         t0 = self._check(None, t0)[1]
-        if not gamma < 1.0:
-            raise ValueError(
-                "an infinite horizon needs discount < 1; the average reward "
-                "criterion is not implemented yet"
-            )
         if terminal is not None:
             raise ValueError("a terminal reward has no meaning over an infinite horizon")
         return t0
@@ -274,7 +285,10 @@ class MDP:
         horizon : int or None
             Number of decision epochs ``T``, or None for ``T = infinity``.
         discount : float
-            ``gamma`` in ``[0, 1]``; must be below 1 for an infinite horizon.
+            ``gamma`` in ``[0, 1]``. With an infinite horizon, ``gamma = 1``
+            selects the average reward criterion: the policy maximises the
+            gain (long-run average reward per step), and the result holds
+            the gain ``g`` and bias ``h`` (see :class:`MDPSolution`).
         terminal : array_like (S,), optional
             Terminal reward ``r_T`` (cost, for ``sense="min"``). Default zero.
             Finite horizon only.
@@ -284,8 +298,10 @@ class MDP:
             Infinite horizon only; default policy iteration. A finite horizon
             is solved by backward induction.
         epsilon : float
-            Value iteration: the returned policy is ``epsilon``-optimal and the
-            returned values are within ``epsilon / 2`` of ``V^*``.
+            Value iteration: the returned policy is ``epsilon``-optimal. With
+            ``gamma < 1`` the returned values are within ``epsilon / 2`` of
+            ``V^*``; with ``gamma = 1`` its gain is within ``epsilon`` of the
+            optimal gain.
         initial_policy : TimeIndexed or array_like, optional
             Policy iteration: the starting policy ``pi^0``, constant or with a
             period dividing ``N``. Default: the myopic policy
@@ -302,10 +318,22 @@ class MDP:
         Backward induction and value iteration choose the lowest action index
         among exact ties; policy iteration keeps the current action whenever it
         attains the maximum.
+
+        Average reward (notes, Sec. "Average reward"): policy iteration is the
+        multichain algorithm, so it needs no assumption on the chain structure
+        and returns a gain-optimal policy. Value iteration is relative value
+        iteration over whole periods, each iteration a backward induction over
+        one period, with the aperiodicity transformation
+        ``alpha I + (1 - alpha) Phi`` (eq:avg_vi_update). It stops when the span
+        of the per-period increment is below ``N epsilon`` (eq:avg_vi_stop). That
+        span only shrinks to zero when
+        the optimal gain is the same from every state (e.g. unichain or
+        communicating models); otherwise value iteration stops at
+        ``max_iter`` with a warning.
         """
         gamma = self._discount(discount)
         if horizon is None:
-            t0 = self._check_infinite(gamma, terminal, t0)
+            t0 = self._check_infinite(terminal, t0)
             if method is None or method == "policy_iteration":
                 return self._policy_iteration(gamma, t0, initial_policy, max_iter)
             if method == "value_iteration":
@@ -342,6 +370,32 @@ class MDP:
         if max_iter < 1:
             raise ValueError(f"max_iter must be at least 1, got {max_iter}")
         N, S = self.period, self.n_states
+
+        if gamma == 1.0:
+            # Average reward: relative value iteration over whole periods. L W
+            # is backward induction over one period from the terminal value W.
+            V = np.zeros(S)                                          # step 1: V^0 = 0, at phase 0
+            for n in range(1, max_iter + 1):
+                cycle = self._backward_induction(N, 1.0, self._sign * (1 - _APERIODIC) * V, t0)
+                dV = _APERIODIC * V + self._sign * cycle.V[0] - V    # step 2 (eq:avg_vi_update)
+                converged = dV.max() - dV.min() < N * epsilon        # step 3 (eq:avg_vi_stop)
+                V = V + dV
+                V -= V[0]                                            # reference state s_bar = 0
+                if converged:
+                    break
+            else:
+                warnings.warn(f"value iteration did not converge in {max_iter} iterations",
+                              ConvergenceWarning, stacklevel=3)
+
+            # pi_epsilon attains the maxima in the last backward induction, so
+            # g^pi_0 > g^*_0 - epsilon. Report its exact gain and bias.
+            P, r = self._phases(t0, N)
+            A_pi = cycle.policy.steps
+            g, h = _evaluate_periodic(*_policy_arrays(P, r, A_pi), 1.0)
+            return MDPSolution(self._sign * h, TimeIndexed.periodic(A_pi),
+                               self._sign * _q_values(P, r, h, 1.0), None, t0, gamma, n,
+                               self._sign * g)
+
         P, r = self._phases(t0, N)
         stop_below = epsilon * (1 - gamma) / (2 * gamma) if gamma > 0 else np.inf
 
@@ -378,17 +432,28 @@ class MDP:
             self._check_admissible(policy, N, t0)
             A_pi = policy.window(0, N)
 
+        average = gamma == 1.0
+        g = None
+        if average:
+            no_reward = np.where(np.isfinite(r), 0.0, -np.inf)     # Q of no_reward is P g_next
+
         for n in range(1, max_iter + 1):
             P_pi, r_pi = _policy_arrays(P, r, A_pi)
-            V = _evaluate_periodic(P_pi, r_pi, gamma)               # step 2 (eq:disc_eval_per_vec)
+            if not average:
+                V = _evaluate_periodic(P_pi, r_pi, gamma)           # step 2 (eq:disc_eval_per_vec)
+                Q = _q_values(P, r, V, gamma)                       # step 3 (eq:pi_per_improve)
+                A_new, _ = _improve(Q, A_pi)
+            else:
+                # Multichain policy iteration: improve the gain; only if no state
+                # changes, improve the bias among the gain maximisers B^n.
+                g, V = _evaluate_periodic(P_pi, r_pi, 1.0)          # step 2 (eq:avg_eval_per_vec)
+                # step 3 (eq:avg_pi_stat_improve_gain)
+                A_new, gain_max = _improve(_q_values(P, no_reward, g, 1.0), A_pi)
+                Q = _q_values(P, r, V, 1.0)
+                if np.array_equal(A_new, A_pi):                     # step 4 (eq:avg_pi_stat_improve)
+                    A_new, _ = _improve(np.where(gain_max, Q, -np.inf), A_pi)
 
-            Q = _q_values(P, r, V, gamma)                           # step 3 (eq:pi_per_improve)
-            Q_max = Q.max(axis=2)
-            Q_current = np.take_along_axis(Q, A_pi[..., np.newaxis], axis=2)[..., 0]
-            attains_max = Q_current >= Q_max - _TIE_RTOL * np.maximum(1.0, np.abs(Q_max))
-            A_new = np.where(attains_max, A_pi, Q.argmax(axis=2))   # keep A^{pi^n}(s) if it attains the max
-
-            if np.array_equal(A_new, A_pi):                         # step 4
+            if np.array_equal(A_new, A_pi):                         # stop: step 4 (step 5 if average)
                 break
             if n == max_iter:      # stop with V and Q still belonging to A_pi
                 warnings.warn(f"policy iteration did not converge in {max_iter} iterations",
@@ -397,7 +462,7 @@ class MDP:
             A_pi = A_new
 
         return MDPSolution(self._sign * V, TimeIndexed.periodic(A_pi), self._sign * Q,
-                           None, t0, gamma, n)
+                           None, t0, gamma, n, None if g is None else self._sign * g)
 
     # ---- policies -----------------------------------------------------------
 
@@ -433,17 +498,19 @@ class MDP:
         backwards from ``V[T] = r_T``. Returns ``(T + 1, S)``, laid out like
         ``MDPSolution.V``.
 
-        Infinite horizon (``horizon=None``, ``discount < 1``): the policy must
-        be constant or periodic. Returns ``(N, S)``, one row per phase, where
-        ``N`` is the lcm of the model's and the policy's periods, solved
-        exactly with eq:disc_eval_per_vec.
+        Infinite horizon (``horizon=None``): the policy must be constant or
+        periodic, and ``N`` is the lcm of the model's and the policy's
+        periods. With ``discount < 1``, returns ``V`` ``(N, S)``, one row per
+        phase, solved exactly with eq:disc_eval_per_vec. With ``discount = 1``
+        (average reward), returns ``(g, h)``, the gain and bias, each
+        ``(N, S)``; see :func:`_evaluate_periodic`.
         """
         gamma = self._discount(discount)
         policy = self._policy(policy)
         s = np.arange(self.n_states)
 
         if horizon is None:
-            t0 = self._check_infinite(gamma, terminal, t0)
+            t0 = self._check_infinite(terminal, t0)
             if policy.length is not None:
                 raise ValueError(
                     "an infinite-horizon evaluation needs a constant or periodic "
@@ -454,7 +521,10 @@ class MDP:
             self._check_admissible(policy, N, t0)
             P, r = self._phases(t0, N)
             P_pi, r_pi = _policy_arrays(P, r, policy.window(0, N))
-            return self._sign * _evaluate_periodic(P_pi, r_pi, gamma)
+            if gamma < 1:
+                return self._sign * _evaluate_periodic(P_pi, r_pi, gamma)
+            g, h = _evaluate_periodic(P_pi, r_pi, 1.0)
+            return self._sign * g, self._sign * h
 
         T, t0 = self._check(horizon, t0)
         check_horizon(policy, T, 0, name="policy")
@@ -554,6 +624,19 @@ def _q_values(P, r, V, gamma):
     return Q
 
 
+def _improve(Q, A_pi):
+    """Greedy decision functions for ``Q`` that keep ``A_pi(s)`` wherever it attains the max.
+
+    ``Q`` is ``(N, S, A)`` and ``A_pi`` ``(N, S)``. "Attains" is to the relative
+    tolerance ``_TIE_RTOL``. Also returns the ``(N, S, A)`` mask of the actions
+    that attain the max.
+    """
+    Q_max = Q.max(axis=2, keepdims=True)
+    attains_max = Q >= Q_max - _TIE_RTOL * np.maximum(1.0, np.abs(Q_max))
+    keep = np.take_along_axis(attains_max, A_pi[..., np.newaxis], axis=2)[..., 0]
+    return np.where(keep, A_pi, Q.argmax(axis=2)), attains_max
+
+
 def _policy_arrays(P, r, A_pi):
     """``P^pi_tau(s, s') = P_tau(s'|s, A^pi_tau(s))`` and ``r^pi_tau(s) = r_tau(s, A^pi_tau(s))``.
 
@@ -566,11 +649,27 @@ def _policy_arrays(P, r, A_pi):
 
 
 def _evaluate_periodic(P_pi, r_pi, gamma):
-    """Discounted value of a periodic policy (eq:disc_eval_per_vec), ``(N, S)``.
+    """Value ``V`` (``gamma < 1``), or gain and bias ``(g, h)`` (``gamma = 1``), of a periodic policy.
 
+    Each is ``(N, S)``, one row per phase.
+
+    Discounted (eq:disc_eval_per_vec):
     ``V_0 = (I - gamma^N Phi_{0,N})^{-1} sum_j gamma^j Phi_{0,j} r^pi_j``, then
     ``V_{N-1}, ..., V_1`` by backward substitution in eq:disc_eval_per. With
     ``N = 1`` this is ``V = (I - gamma P^pi)^{-1} r^pi`` (eq:disc_eval_stat_vec).
+
+    Average reward (eq:avg_eval_per_vec): one period, ``Phi = Phi_{0,N}``, earns
+    ``R = sum_j Phi_{0,j} r^pi_j``. With ``Phi^*`` the limiting matrix of ``Phi``
+    (eq:limiting_matrix_classes),
+
+        g_0 = Phi^* R / N,    h_0 = (I - Phi + Phi^*)^{-1} (R - N g_0),
+
+    then ``g_{N-1}, ..., g_1`` and ``h_{N-1}, ..., h_1`` by backward
+    substitution in eq:avg_eval_per. Finally ``h_tau`` is shifted by
+    ``Phi_{tau,N-tau} c``, ``c = -Phi^* sum_j Phi_{0,j} h_j / N``, to make it
+    the bias (eq:avg_bias_per). With ``N = 1`` this is eq:avg_pi_stat_eval,
+    ``g = P^* r`` and ``h = (I - P + P^*)^{-1} (I - P^*) r``. No assumption is
+    made on the chain: it may be multichain and periodic.
     """
     N, S = r_pi.shape
 
@@ -585,8 +684,30 @@ def _evaluate_periodic(P_pi, r_pi, gamma):
     for tau in range(1, N):
         Phi = Phi @ P_pi[tau]
 
-    V = np.empty((N, S))
-    V[0] = np.linalg.solve(np.eye(S) - gamma ** N * Phi, rhs)
+    if gamma < 1:
+        V = np.empty((N, S))
+        V[0] = np.linalg.solve(np.eye(S) - gamma ** N * Phi, rhs)
+        for tau in range(N - 1, 0, -1):
+            V[tau] = r_pi[tau] + gamma * P_pi[tau] @ V[(tau + 1) % N]
+        return V
+
+    # Phi^* = B Pi (eq:limiting_matrix_classes): absorption probabilities @ stationary distributions
+    chain = MarkovChain(Phi)
+    Phi_star = chain.absorption().class_probabilities @ chain.stationary_distributions()
+
+    g, h = np.empty((N, S)), np.empty((N, S))
+    g[0] = Phi_star @ rhs / N
+    h[0] = np.linalg.solve(np.eye(S) - Phi + Phi_star, rhs - N * g[0])
     for tau in range(N - 1, 0, -1):
-        V[tau] = r_pi[tau] + gamma * P_pi[tau] @ V[(tau + 1) % N]
-    return V
+        g[tau] = P_pi[tau] @ g[(tau + 1) % N]
+        h[tau] = r_pi[tau] - g[tau] + P_pi[tau] @ h[(tau + 1) % N]
+
+    # Bias (eq:avg_bias_per): w = sum_j Phi_{0,j} h_j, accumulated like rhs
+    w = h[N - 1]
+    for tau in range(N - 2, -1, -1):
+        w = h[tau] + P_pi[tau] @ w
+    c = -Phi_star @ w / N
+    for tau in range(N - 1, -1, -1):        # c <- Phi_{tau,N-tau} c; at tau = 0, Phi c = c
+        c = P_pi[tau] @ c
+        h[tau] += c
+    return g, h
