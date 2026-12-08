@@ -201,6 +201,66 @@ class PoissonProcess:
             ci_method=ci_method,
         )
 
+    def nnlf_interval(self,p,ni,ins,cumulative=False):
+        
+        _check_list_of_lists(ni,"number of events")
+        _check_list_of_lists(ins,"inspections")
+        
+        model = self._with_parameters(p)
+
+        loglike = 0
+        for m in range(len(ni)):
+            # difference to obtain number of arrivals in the time interval since last inspection
+            if cumulative:
+                nim = np.diff(ni[m])
+            else:
+                nim = ni[m]
+        
+            if len(nim)>0: # otherwise there is no data :(
+                inspec_m = np.array(ins[m])
+                LAMBDA = model.cumulative_intensity(inspec_m[1::],t0=inspec_m[0:-1])
+                for ii,nimii in enumerate(nim):
+                    loglike += stats.poisson(mu=LAMBDA[ii]).logpmf(nimii)
+
+        return -loglike
+    
+    def fit_interval(self,ni,ins,p0,cumulative=False,*,alpha=0.05,
+                     ndt_kwds=None,optimizer_kwds=None,ci_method="transformed"):
+        """Fit from interval counts rather than exact event times.
+
+        Parameters
+        ----------
+        ni : list of lists
+            Number of events observed in each inter-inspection interval.
+        ins : list of lists
+            Inspection times per asset; ``len(ins[m]) == len(ni[m]) + 1``.
+        p0 : array_like
+            Starting values, in natural parameters.
+        cumulative : bool
+            True if ``ni`` holds cumulative counts rather than per-interval
+            counts.
+        alpha : float
+            Significance level; 0.05 gives 95% intervals.
+
+        Returns
+        -------
+        FitResult
+            Confidence intervals and covariance are always computed; the
+            previous ``estimate_ci`` flag has been removed, since it returned
+            a result whose ``ci`` and ``cov`` were arrays of nan with an
+            inconsistent shape.
+        """
+        return fit_mle(
+            lambda p: self.nnlf_interval(p,ni,ins,cumulative=cumulative),
+            p0,
+            transform=self.parameter_transform,
+            alpha=alpha,
+            names=self.parameter_names,
+            optimizer_kwds=optimizer_kwds,
+            ndt_kwds=ndt_kwds,
+            ci_method=ci_method,
+        )
+
     @staticmethod
     def _validate_event_times(event_times):
         """Normalise event times to a list of lists.
@@ -221,6 +281,203 @@ class PoissonProcess:
             "event_times must be a list of lists or a 2D numpy array, got "
             f"{type(event_times).__name__}"
         )
+
+    @staticmethod
+    def _resolve_truncation_times(event_times, truncation_times):
+        """Per-asset end of observation, defaulting to the last observed event."""
+        tau = []
+        for m, events in enumerate(event_times):
+            if truncation_times is None:
+                if not events:
+                    raise ValueError(
+                        f"asset {m} has no events and no truncation time, so "
+                        "its observation window is undefined"
+                    )
+                tau.append(max(events))
+            else:
+                T = truncation_times[m]
+                if events and not T > max(events):
+                    raise ValueError(
+                        f"Invalid truncation time for asset {m}: {T} is not "
+                        f"after its last event {max(events)}"
+                    )
+                tau.append(T)
+        return tau
+
+
+class HomogeneousPoissonProcess(PoissonProcess):
+    r"""Poisson process with constant intensity :math:`\lambda`.
+
+    Interarrival times are iid exponential with mean :math:`1/\lambda`, and
+    the number of events in any window of length ``w`` is
+    Poisson(:math:`\lambda w`) whatever its start, so ``reliability(w, t0)``
+    does not depend on ``t0``. It is :class:`PowerLawNHPP` with ``b = 1`` and
+    ``a = rate``.
+
+    Both fits have closed forms: :math:`\hat\lambda = N/\sum_m T_m` from
+    event times, and events over total inspected time from interval counts.
+    """
+
+    parameter_names = ("rate",)
+
+    def __init__(self,rate=None):
+        self.parameters = None if rate is None else [rate]
+
+    @property
+    def rate(self):
+        return None if self.parameters is None else float(self.parameters[0])
+
+    @rate.setter
+    def rate(self,value):
+        self.parameters = None if value is None else [value]
+
+    def intensity(self,t):
+        return self.parameters[0]*np.ones_like(np.asarray(t,dtype=float))
+
+    def cumulative_intensity(self,t1,t0=0):
+        return self.parameters[0]*(np.asarray(t1,dtype=float) - np.asarray(t0,dtype=float))
+
+    def log_intensity(self,t):
+        return np.log(self.parameters[0])*np.ones_like(np.asarray(t,dtype=float))
+
+    def random_arrival_times(self,T,t0=0,size=1,random_state=None):
+        """Event times in ``(t0, T]`` for ``size`` assets.
+
+        ``T`` is one end of observation for every asset or a list of them, as
+        in :meth:`PowerLawNHPP.random_arrival_times`. Interarrival times are
+        exponential with mean ``1/rate``.
+        """
+        if isinstance(T,(int,float)):
+            T = [T]*size
+        elif not isinstance(T,list):
+            raise TypeError(
+                "T must be a number (one suspension time for every asset) or a "
+                f"list of them, got {type(T).__name__}"
+            )
+        elif len(T) != size:
+            raise ValueError(
+                f"got {len(T)} suspension times for size={size}; pass one per "
+                "asset, or a single number for all of them"
+            )
+
+        rng = np.random.default_rng(random_state)
+        rate = self.parameters[0]
+        t = []
+        for m in range(size):
+            # The count in the window is Poisson; given the count, the times
+            # are iid uniform on it. Equivalent to exponential gaps, but one
+            # draw per asset rather than a loop over events.
+            n = rng.poisson(rate*(T[m] - t0))
+            t.append(np.sort(rng.uniform(t0,T[m],n)).tolist())
+        return t
+
+    def nnlf_gradient(self,p,event_times,truncation_times=None):
+        r"""Analytic gradient of :meth:`nnlf`.
+
+        :math:`\ell = N\log\lambda - \lambda\sum_m T_m`, the sum running
+        over the assets that have a truncation time, as in :meth:`nnlf`. So
+        :math:`\partial\ell/\partial\lambda = N/\lambda - \sum_m T_m`.
+        Returns minus that.
+        """
+        rate = p[0]
+        if isinstance(event_times,np.ndarray):
+            event_times = event_times.tolist()
+        n_events = sum(len(events) for events in event_times)
+        exposure = 0.0
+        if truncation_times is not None:
+            exposure = sum(T for T in truncation_times if T is not None)
+        return -np.array([n_events/rate - exposure])
+
+    @staticmethod
+    def _rate_estimate(n_events,exposure,what):
+        if n_events == 0:
+            raise ValueError(
+                f"cannot fit: no events observed across any {what}, so the "
+                "maximum-likelihood rate is 0, on the boundary of the "
+                "parameter space"
+            )
+        if not exposure > 0:
+            raise ValueError(f"cannot fit: the total observation time is {exposure}")
+        return np.array([n_events/exposure])
+
+    def fit(self,event_times,truncation_times=None,*,alpha=0.05,
+            ndt_kwds=None,ci_method="transformed"):
+        r"""Fit by maximum likelihood, :math:`\hat\lambda = N/\sum_m T_m`.
+
+        Parameters are as for :meth:`PowerLawNHPP.fit`: if
+        ``truncation_times`` is omitted, each asset's last event is its
+        truncation time. Only the Hessian is numerical, for the standard
+        error; for this model it equals :math:`\hat\lambda/\sqrt N` on the
+        natural scale.
+        """
+        event_times = self._validate_event_times(event_times)
+        tau = self._resolve_truncation_times(event_times, truncation_times)
+        n_events = sum(len(e) for e in event_times)
+        exposure = float(np.sum(tau))
+        p_hat = self._rate_estimate(n_events, exposure, "asset")
+
+        # The likelihood is written out rather than taken from nnlf: when
+        # truncation_times is omitted the window ends at the last event, which
+        # nnlf rejects as a truncation time, and passing None instead would
+        # drop the compensator and give the Hessian of a different function.
+        def objective(p):
+            rate = p[0]
+            return -(n_events*np.log(rate) - rate*exposure) if rate > 0 else np.inf
+
+        return result_at(
+            objective,
+            p_hat,
+            transform=self.parameter_transform,
+            alpha=alpha,
+            names=self.parameter_names,
+            ndt_kwds=ndt_kwds,
+            ci_method=ci_method,
+        )
+
+    def fit_interval(self,ni,ins,p0=None,cumulative=False,*,alpha=0.05,
+                     ndt_kwds=None,optimizer_kwds=None,ci_method="transformed"):
+        """Fit from interval counts: total events over total inspected time.
+
+        Arguments are as for :meth:`PoissonProcess.fit_interval`. ``p0`` and
+        ``optimizer_kwds`` are accepted for compatibility and ignored, since
+        no optimiser runs.
+        """
+        _check_list_of_lists(ni,"number of events")
+        _check_list_of_lists(ins,"inspections")
+        n_events, exposure = 0.0, 0.0
+        for m in range(len(ni)):
+            counts = np.diff(ni[m]) if cumulative else np.asarray(ni[m],dtype=float)
+            if len(counts) > 0:
+                n_events += float(np.sum(counts))
+                exposure += float(ins[m][-1] - ins[m][0])
+        p_hat = self._rate_estimate(n_events, exposure, "interval")
+
+        return result_at(
+            lambda p: self.nnlf_interval(p,ni,ins,cumulative=cumulative),
+            p_hat,
+            transform=self.parameter_transform,
+            alpha=alpha,
+            names=self.parameter_names,
+            ndt_kwds=ndt_kwds,
+            ci_method=ci_method,
+        )
+
+    def mcf_confidence_interval(self,t,p_cov,*,alpha=0.05):
+        r"""Pointwise interval on the mean cumulative function :math:`\lambda t`.
+
+        Delta method on :math:`\log M(t) = \log\lambda + \log t`, as for
+        the ``"mcf"`` kind of :meth:`PowerLawNHPP.mcf_confidence_interval`:
+        :math:`M(t)\exp(\pm z\,\mathrm{se}(\hat\lambda)/\hat\lambda)`.
+        The relative width is the same at every ``t``. ``p_cov`` is the
+        (1, 1) covariance of the rate, e.g. ``FitResult.cov``.
+        """
+        t = np.asarray(t,dtype=float)
+        if np.any(t < 0):
+            raise ValueError("times must be non-negative")
+        rate = self.parameters[0]
+        w = stats.norm.ppf(1.0 - alpha/2.0)*np.sqrt(np.asarray(p_cov,dtype=float).item())/rate
+        M = self.cumulative_intensity(t)
+        return M*np.exp(-w), M*np.exp(w)
 
 
 class PowerLawNHPP(PoissonProcess):
@@ -361,28 +618,6 @@ class PowerLawNHPP(PoissonProcess):
             ci_method=ci_method,
         )
 
-    @staticmethod
-    def _resolve_truncation_times(event_times, truncation_times):
-        """Per-asset end of observation, defaulting to the last observed event."""
-        tau = []
-        for m, events in enumerate(event_times):
-            if truncation_times is None:
-                if not events:
-                    raise ValueError(
-                        f"asset {m} has no events and no truncation time, so "
-                        "its observation window is undefined"
-                    )
-                tau.append(max(events))
-            else:
-                T = truncation_times[m]
-                if events and not T > max(events):
-                    raise ValueError(
-                        f"Invalid truncation time for asset {m}: {T} is not "
-                        f"after its last event {max(events)}"
-                    )
-                tau.append(T)
-        return tau
-
     #: Upper limit of the shape-parameter bracket search. A root beyond this
     #: means the data cannot identify a shape at all, not that b is large.
     _MAX_SHAPE = 1e4
@@ -447,67 +682,6 @@ class PowerLawNHPP(PoissonProcess):
         a_hat = n_events / np.sum(tau ** b_hat)
         return np.array([a_hat, b_hat])
     
-    def nnlf_interval(self,p,ni,ins,cumulative=False):
-        
-        _check_list_of_lists(ni,"number of events")
-        _check_list_of_lists(ins,"inspections")
-        
-        model = self._with_parameters(p)
-
-        loglike = 0
-        for m in range(len(ni)):
-            # difference to obtain number of arrivals in the time interval since last inspection
-            if cumulative:
-                nim = np.diff(ni[m])
-            else:
-                nim = ni[m]
-        
-            if len(nim)>0: # otherwise there is no data :(
-                inspec_m = np.array(ins[m])
-                LAMBDA = model.cumulative_intensity(inspec_m[1::],t0=inspec_m[0:-1])
-                for ii,nimii in enumerate(nim):
-                    loglike += stats.poisson(mu=LAMBDA[ii]).logpmf(nimii)
-
-        return -loglike
-    
-    def fit_interval(self,ni,ins,p0,cumulative=False,*,alpha=0.05,
-                     ndt_kwds=None,optimizer_kwds=None,ci_method="transformed"):
-        """Fit from interval counts rather than exact event times.
-
-        Parameters
-        ----------
-        ni : list of lists
-            Number of events observed in each inter-inspection interval.
-        ins : list of lists
-            Inspection times per asset; ``len(ins[m]) == len(ni[m]) + 1``.
-        p0 : array_like
-            Starting values, in natural parameters.
-        cumulative : bool
-            True if ``ni`` holds cumulative counts rather than per-interval
-            counts.
-        alpha : float
-            Significance level; 0.05 gives 95% intervals.
-
-        Returns
-        -------
-        FitResult
-            Confidence intervals and covariance are always computed; the
-            previous ``estimate_ci`` flag has been removed, since it returned
-            a result whose ``ci`` and ``cov`` were arrays of nan with an
-            inconsistent shape.
-        """
-        return fit_mle(
-            lambda p: self.nnlf_interval(p,ni,ins,cumulative=cumulative),
-            p0,
-            transform=self.parameter_transform,
-            alpha=alpha,
-            names=self.parameter_names,
-            optimizer_kwds=optimizer_kwds,
-            ndt_kwds=ndt_kwds,
-            ci_method=ci_method,
-        )
-
-
     def mcf_confidence_interval(self,t,p_cov,kind="mcf",*,alpha=0.05,
                                 ndt_kwds=None):
     
