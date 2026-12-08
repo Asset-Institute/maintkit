@@ -14,6 +14,9 @@ Public API groups:
 * Degradation models (``Wiener``, ``RegulatedBrownianMotion``,
   ``GammaProcess``, ``HomogeneousGammaProcess``, ``PowerLawGammaProcess``,
   ``CustomGammaProcess``).
+* Markov chains and Markov decision processes (``TimeIndexed``,
+  ``MarkovChain``, ``MDP``), and finite-state discretisation of
+  continuous transitions (``markov_discretization``).
 """
 
 from maintkit.distributions import (
@@ -53,8 +56,12 @@ from maintkit.inference import (
     hessian_at,
 )
 from maintkit.transforms import Transform, Identity, Log, Logit, Composite
+from maintkit.time_indexed import TimeIndexed
+from maintkit.markov_chain import MarkovChain, AbsorptionResult
+from maintkit.mdp import MDP, MDPSolution
+from maintkit import markov_discretization
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "ReliabilityDistribution",
@@ -89,5 +96,11 @@ __all__ = [
     "Log",
     "Logit",
     "Composite",
+    "TimeIndexed",
+    "MarkovChain",
+    "AbsorptionResult",
+    "MDP",
+    "MDPSolution",
+    "markov_discretization",
     "__version__",
 ]

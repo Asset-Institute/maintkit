@@ -67,6 +67,10 @@ src/maintkit/
     probability_plotting.py     # ecdf, kaplan_meier, empirical_mean_cumulative_function, Weibull plots
     wiener.py                   # Wiener, RegulatedBrownianMotion degradation models
     gamma_process.py            # GammaProcess, HomogeneousGammaProcess, PowerLawGammaProcess, CustomGammaProcess
+    time_indexed.py             # TimeIndexed: constant, periodic or finite time-varying parameters
+    markov_chain.py             # MarkovChain, AbsorptionResult: propagation, simulation, class and absorption analysis
+    markov_discretization.py    # transition_matrix, cell_probabilities: grid approximations of continuous transitions
+    mdp.py                      # MDP, MDPSolution: finite-horizon, discounted and average-reward solvers
     inference.py                # fit_mle, FitResult -- the shared MLE machinery
     transforms.py               # Log, Logit, Composite parameter transforms
     utilities.py                # small shared helpers
