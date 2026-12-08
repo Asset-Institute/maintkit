@@ -41,6 +41,21 @@ res = model.fit(event_times, truncation_times=[100., 100.])
 a_hat, b_hat = res.params
 ```
 
+## Examples
+
+Scripts run from the repository root, e.g. `python examples/goalie_mdp.py`.
+
+| Example | What it shows |
+|---|---|
+| `reliability_and_mle_examples.ipynb` | Exponential, Poisson and Weibull calculations; empirical CDFs, Kaplan–Meier, Weibull MLE with censoring, and graphical Weibull fitting. |
+| `maintenance_optimization_examples.ipynb` | Optimal age-based replacement interval for a Weibull component (`IntervalReplacement`). |
+| `gamma_examples.py` | Gamma lifetimes and gamma-process degradation (homogeneous, power-law and custom), including the lifetime implied by a failure threshold. |
+| `mdp_finite_horizon_demo.py` | Finite-horizon maintenance MDP with seasonal (periodic) degradation: backward induction, comparison with simple rules, Monte Carlo check. |
+| `cleaning_mdp.py` | Condition-based cleaning of solar collectors (Truong Ba et al., 2017): a 365-day periodic MDP built with `markov_discretization`. |
+| `goalie_mdp.py` | When to pull the goalie in ice hockey (Puterman & Chan, Sec. 3.10.1): a finite-horizon MDP solved by backward induction. |
+| `asset_retirement_mdp.py` | When to retire a wearing asset: optimal stopping with absorbing "failed" and "retired" states, checked against an exact backward sweep. |
+
+
 ## Package layout
 
 ```
@@ -87,14 +102,5 @@ Outputs are removed only from what git records; your working copy is rewritten
 in place, so re-run the notebook if you want to keep viewing results locally.
 
 ## Notes
-
-- The public API is re-exported from the package root, so `mk.Weibull`,
-  `mk.kaplan_meier`, etc. all work directly.
-- Every fitter returns a `FitResult`, with `.params`, `.se`, `.ci`, `.cov`
-  and a `.summary()` table. Confidence levels are set with `alpha`, where
-  `alpha=0.05` gives a 95% interval.
-- Module names are snake_case and class names are CapWords, so
-  `maintkit.poisson_process` is always the module and `PoissonProcess` the
-  class in it.
 - The MATLAB code under `legacy/matlab/` is retained for reference only and is
   no longer maintained.
