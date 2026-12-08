@@ -1,0 +1,26 @@
+\section{Policies}
+    We restrict attention to deterministic Markov policies\footnote{For finite $\mathcal{S}$ and $\mathcal{A}$, a stationary MDP under the discounted or average reward criterion has an optimal policy that is deterministic and stationary \cite{putermanMarkovDecisionProcesses2009}, so this restriction is without loss of generality in that setting. Via the stationary embedding, the same holds for periodic MDPs with periodic policies.}. A policy $\pi$ assigns a decision function to every epoch, and the decision at time $k$ is $a_k = A^\pi_k(S_k)$.
+
+    \subsection{Time-varying policies}
+        A (possibly time-varying) policy is a sequence $\pi = \left(A^\pi_k\right)_{k\in\mathcal{K}}$ of decision functions $A^\pi_k:\mathcal{S}\to\mathcal{A}$ with $A^\pi_k(s)\in\mathcal{A}_k(s)$ for all $s\in\mathcal{S}$. Under $\pi$, $\{S_k\}$ is a (generally time-inhomogeneous) Markov chain with
+        \begin{align}
+            P^\pi_k(s,s') \triangleq P_k\big(s'\mid s, A^\pi_k(s)\big), \qquad
+            r^\pi_k(s) \triangleq r_k\big(s, A^\pi_k(s)\big),
+        \end{align}
+        so that $\prob(S_{k+1}=s'\mid S_k=s) = P^\pi_k(s,s')$.
+
+    \subsection{Stationary policies}
+        A policy is \emph{stationary} if $A^\pi_k \equiv A^\pi$ for all $k\in\mathcal{K}$, in which case we identify $\pi$ with the single decision function $A^\pi:\mathcal{S}\to\mathcal{A}$. Admissibility requires $A^\pi(s)\in\mathcal{A}_k(s)$ for all $k$, which reduces to $A^\pi(s)\in\mathcal{A}(s)$ when the MDP is stationary. A stationary policy applied to a stationary MDP gives a time-homogeneous Markov chain with
+        \begin{align}
+            P^\pi(s,s') \triangleq P\big(s'\mid s, A^\pi(s)\big), \qquad
+            r^\pi(s) \triangleq r\big(s, A^\pi(s)\big),
+        \end{align}
+        so that $\prob(S_{k+1}=s'\mid S_k=s) = P^\pi(s,s')$ for all $k$.
+
+    \subsection{Periodic policies}
+        A policy is \emph{periodic with period $N$} if $A^\pi_{k+N} = A^\pi_k$ for all $k$ with $k,k+N\in\mathcal{K}$. It is then specified by $\pi = \left(A^\pi_0, A^\pi_1, \ldots, A^\pi_{N-1}\right)$, with $A^\pi_\tau(s)\in\mathcal{A}_\tau(s)$, and applied as $a_k = A^\pi_{\tau}(S_k)$ with $\tau = k \bmod N$. A periodic policy applied to a periodic MDP with the same period gives a periodic Markov chain with
+        \begin{align}
+            P^\pi_\tau(s,s') \triangleq P_\tau\big(s'\mid s, A^\pi_\tau(s)\big), \qquad
+            r^\pi_\tau(s) \triangleq r_\tau\big(s, A^\pi_\tau(s)\big), \qquad \tau\in\mathcal{T},
+        \end{align}
+        so that $\prob(S_{k+1}=s'\mid S_k=s) = P^\pi_{k \bmod N}(s,s')$. A stationary policy is periodic with $N=1$. In terms of the stationary embedding, a periodic policy is the stationary policy $\tilde{A}^\pi(s,\tau) = A^\pi_\tau(s)$ on $\tilde{\mathcal{S}}$.
