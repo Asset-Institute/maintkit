@@ -1,4 +1,5 @@
-"""Block replacement timing. This module had no tests at all before."""
+"""IntervalReplacement, now a deprecated wrapper around BlockReplacement and
+RenewalProcess. These tests check that its old behaviour is unchanged."""
 from __future__ import annotations
 
 from math import gamma
@@ -8,6 +9,8 @@ import pytest
 
 from maintkit.distributions import Exponential, Weibull
 from maintkit.maintenance_optimization import IntervalReplacement
+
+pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
 
 def _exponential(mean=5.0):
@@ -128,3 +131,9 @@ def test_repair_times_are_kept():
     )
     assert model.failure_repair_time == 3.0
     assert model.pm_repair_time == 0.5
+
+
+@pytest.mark.filterwarnings("default::DeprecationWarning")
+def test_construction_warns_and_points_to_the_replacement():
+    with pytest.warns(DeprecationWarning, match="BlockReplacement"):
+        IntervalReplacement(Weibull()(2.5, scale=10.0))

@@ -67,10 +67,20 @@ def test_rejects_negative_time_and_bad_step():
         RenewalProcess(Weibull()(2.5, scale=10.0), dt=0.1).mean_cumulative_function(-1.0)
 
 
-def test_agrees_with_the_legacy_interval_replacement_recursion():
+def _reference_recursion(dist, T, dt):
+    """The recursion as it stood in IntervalReplacement before the move,
+    copied verbatim so this test does not depend on the deprecated class."""
+    time_grid = np.arange(0, T, dt)
+    DF = np.diff(dist.cdf(time_grid))
+    H = np.zeros(len(time_grid))
+    for kk, _ in enumerate(time_grid):
+        H[kk] = np.sum((1 + H[0:kk]) * np.flip(DF[0:kk]))
+    return time_grid, H
+
+
+def test_agrees_with_the_original_recursion():
     """Same recursion, same grid: the move must not change the numbers."""
-    from maintkit.maintenance_optimization import IntervalReplacement
     dist = Weibull()(2.5, scale=10.0)
-    t_old, H_old = IntervalReplacement(dist).expected_number_of_failures(T=30.0, dt=0.1)
+    t_old, H_old = _reference_recursion(dist, 30.0, 0.1)
     H_new = RenewalProcess(dist, dt=0.1).mean_cumulative_function(t_old)
     np.testing.assert_allclose(H_new, H_old, rtol=1e-10, atol=1e-12)

@@ -3,12 +3,13 @@
 Public API groups:
 
 * Failure-time distributions with censoring-aware MLE
-  (``Exponential``, ``Weibull``, ``ReliabilityFromHazard``).
+  (``Exponential``, ``Weibull``, ``Normal``, ``ReliabilityFromHazard``).
 * Recurrent-event (Poisson process) models
   (``PoissonProcess``, ``HomogeneousPoissonProcess``, ``PowerLawNHPP``).
 * Imperfect maintenance models (``ProportionalAgeReduction``).
 * Renewal processes (``RenewalProcess``).
-* Maintenance optimization (``BlockReplacement``, ``IntervalReplacement``).
+* Maintenance optimization (``BlockReplacement``, ``AgeReplacement``;
+  ``IntervalReplacement`` is deprecated).
 * Nonparametric estimators and probability plotting
   (``ecdf``, ``kaplan_meier``, ``empirical_mean_cumulative_function``,
   ``weibull_probability_plot``).
@@ -23,6 +24,7 @@ from maintkit.distributions import (
     ReliabilityFromHazard,
     Exponential,
     Weibull,
+    Normal,
 )
 from maintkit.poisson_process import (
     PoissonProcess,
@@ -31,7 +33,11 @@ from maintkit.poisson_process import (
 )
 from maintkit.imperfect_maintenance import ProportionalAgeReduction
 from maintkit.renewal import RenewalProcess
-from maintkit.maintenance_optimization import BlockReplacement, IntervalReplacement
+from maintkit.maintenance_optimization import (
+    BlockReplacement,
+    AgeReplacement,
+    IntervalReplacement,
+)
 from maintkit.probability_plotting import (
     ecdf,
     kaplan_meier,
@@ -64,12 +70,14 @@ __all__ = [
     "ReliabilityFromHazard",
     "Exponential",
     "Weibull",
+    "Normal",
     "PoissonProcess",
     "HomogeneousPoissonProcess",
     "PowerLawNHPP",
     "ProportionalAgeReduction",
     "RenewalProcess",
     "BlockReplacement",
+    "AgeReplacement",
     "IntervalReplacement",
     "ecdf",
     "kaplan_meier",

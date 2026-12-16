@@ -8,7 +8,7 @@ import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 import numdifftools as ndt
 from maintkit.inference import fit_mle, result_from_covariance
-from maintkit.transforms import Identity, Log
+from maintkit.transforms import Composite, Identity, Log
 
 class ReliabilityDistribution(stats.rv_continuous):
 
@@ -106,6 +106,26 @@ class ReliabilityDistribution(stats.rv_continuous):
         )
 
 
+    def truncated_mean(self,T,*args,**kwds):
+        r"""Mean of the lifetime given failure by ``T``, :math:`\mathbb{E}[X \mid X \le T]`.
+
+        .. math::
+            \bar M(T) = \frac{1}{F(T)}\int_{a}^{T} x\,f(x)\,dx,
+
+        where :math:`a` is the lower end of the support. Computed by numerical
+        integration; subclasses with a closed form (``Weibull``) override it.
+        Returns ``nan`` where :math:`F(T) = 0`.
+        """
+        T = np.asarray(T,dtype=float)
+        lower = self.support(*args,**kwds)[0]
+        out = np.full(T.shape,np.nan)
+        for idx,t in np.ndenumerate(T):
+            F = float(self.cdf(t,*args,**kwds))
+            if F > 0:
+                num = quad(lambda x: x*self.pdf(x,*args,**kwds),lower,t)[0]
+                out[idx] = num/F
+        return out.item() if out.ndim == 0 else out
+
     def freeze(self, *args, **kwds):
         # Define freeze so that scipy's definition of __call__ yields a frozen distribution 
         # with the reliability-specific methods defined here. The frozen distribution is not 
@@ -158,6 +178,9 @@ class ReliabilityDistributionFrozen:
         return self.dist.hazard(x,*self.args, **self.kwds)
     def conditional_reliability(self,tau,t0):
         return np.exp(self.dist.log_reliability(t0+tau,*self.args, **self.kwds) - self.dist.log_reliability(t0,*self.args, **self.kwds))
+
+    def truncated_mean(self,T):
+        return self.dist.truncated_mean(T,*self.args,**self.kwds)
 
     def plot(self,type:str='pdf',figkwds=None,pltkwds=None,ax=None,t0=None):
         """
@@ -414,6 +437,28 @@ class Weibull(ReliabilityDistribution):
    
     def _logpdf(self,t,beta):
         return stats.distributions.weibull_min.logpdf(t,beta)
+
+    def truncated_mean(self,T,beta,loc=0,scale=1):
+        r"""Closed form of :math:`\mathbb{E}[X \mid X \le T]`.
+
+        With :math:`\eta` the scale and :math:`P(a,x)` the regularised lower
+        incomplete gamma function,
+
+        .. math::
+            \bar M(T) = \frac{\eta\,\Gamma(1+1/\beta)\,
+                         P\!\left(1+1/\beta,\,(T/\eta)^\beta\right)}{F(T)}.
+
+        Returns ``nan`` where :math:`F(T) = 0`.
+        """
+        T = np.asarray(T,dtype=float)
+        z = np.clip((T-loc)/scale,0,None)**beta
+        F = -np.expm1(-z)
+        k = 1 + 1/beta
+        with np.errstate(divide="ignore",invalid="ignore"):
+            out = np.where(F > 0,
+                           loc + scale*special.gamma(k)*special.gammainc(k,z)/F,
+                           np.nan)
+        return out.item() if out.ndim == 0 else out
    
     def nnlf(self,p,ti,observed="all"):
         loc = 0
@@ -588,3 +633,88 @@ class Gamma(ReliabilityDistribution):
             sum(self.log_reliability(ui[observed==0],beta,eta)) # deals with right censoring
         
         return -loglike
+
+
+class Normal(ReliabilityDistribution):
+    r"""Normal lifetime, parameterised by mean :math:`\mu` and standard
+    deviation :math:`\sigma`.
+
+    These are ``scipy``'s ``loc`` and ``scale``, so a fit drops straight into a
+    frozen distribution::
+
+        res  = Normal().fit(ti, p0=[5.0, 1.0])
+        dist = Normal()(*res.params)          # loc=mu, scale=sigma
+
+    The support is the whole real line, unlike the other lifetimes here: the
+    distribution is *not* truncated at zero. That keeps the textbook formulas
+    exact, at the cost of a probability :math:`\Phi(-\mu/\sigma)` of a
+    negative lifetime, which should be negligible for the model to make
+    sense (about :math:`3\times10^{-7}` for :math:`\mu/\sigma = 5`).
+    """
+
+    #: mu is unbounded, sigma is positive.
+    parameter_transform = Composite([Identity(), Log()])
+    parameter_names = ("mu", "sigma")
+
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs)
+        self.a = -np.inf
+
+    def _pdf(self,x):
+        return stats.norm.pdf(x)
+
+    def _cdf(self,x):
+        return stats.norm.cdf(x)
+
+    def _sf(self,x):
+        return stats.norm.sf(x)
+
+    def _ppf(self,q):
+        return stats.norm.ppf(q)
+
+    def _logpdf(self,x):
+        return stats.norm.logpdf(x)
+
+    def _logsf(self,x):
+        return stats.norm.logsf(x)
+
+    @staticmethod
+    def _observed_mask(ti,observed):
+        if isinstance(observed,str) and observed == "all":
+            return np.ones(ti.shape,dtype=bool)
+        return np.asarray(observed) == 1
+
+    def nnlf(self,p,ti,observed="all"):
+        """Right-censored negative log-likelihood in ``(mu, sigma)``."""
+        mu, sigma = float(p[0]), float(p[1])
+        ti = np.asarray(ti,dtype=float)
+        obs = self._observed_mask(ti,observed)
+        loglike = np.sum(self.logpdf(ti[obs],mu,sigma)) + \
+            np.sum(self.logsf(ti[~obs],mu,sigma))
+        return -loglike
+
+    def nnlf_gradient(self,p,ti,observed="all"):
+        r"""Analytic score of :meth:`nnlf`.
+
+        With :math:`z = (t-\mu)/\sigma` and the inverse Mills ratio
+        :math:`\lambda(z) = \phi(z)/(1-\Phi(z))`,
+
+        .. math::
+            \frac{\partial\ell}{\partial\mu}
+              = \frac{1}{\sigma}\Big(\sum_{\text{obs}} z_i
+                + \sum_{\text{cens}} \lambda(z_i)\Big),\qquad
+            \frac{\partial\ell}{\partial\sigma}
+              = \frac{1}{\sigma}\Big(\sum_{\text{obs}} (z_i^2-1)
+                + \sum_{\text{cens}} z_i\,\lambda(z_i)\Big).
+
+        Returned negated, to match :meth:`nnlf`.
+        """
+        mu, sigma = float(p[0]), float(p[1])
+        ti = np.asarray(ti,dtype=float)
+        obs = self._observed_mask(ti,observed)
+        z = (ti - mu)/sigma
+        zo, zc = z[obs], z[~obs]
+        lam = np.exp(stats.norm.logpdf(zc) - stats.norm.logsf(zc))
+        dmu = (np.sum(zo) + np.sum(lam))/sigma
+        dsigma = (np.sum(zo**2 - 1) + np.sum(zc*lam))/sigma
+        return -np.array([dmu, dsigma])
