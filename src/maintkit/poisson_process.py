@@ -86,6 +86,29 @@ class PoissonProcess:
     def log_intensity(self,t):
         return np.log(self.intensity(t))
 
+    def mean_cumulative_function(self,t):
+        r"""Expected number of events in :math:`(0, t]`.
+
+        For a Poisson process this is the cumulative intensity
+        :math:`\Lambda(t)`. The name is shared with ``RenewalProcess`` so that
+        maintenance policies can take either kind of process.
+        """
+        t_arr = np.asarray(t,dtype=float)
+        M = np.asarray(
+            self.cumulative_intensity(t_arr.ravel()),dtype=float
+        ).reshape(t_arr.shape)
+        return M.item() if M.ndim == 0 else M
+
+    @classmethod
+    def from_distribution(cls,dist):
+        r"""NHPP of failures under minimal repair for lifetime ``dist``.
+
+        Minimal repair returns the unit to the state just before failure, so
+        failures form an NHPP whose intensity is the hazard of ``dist`` and
+        whose cumulative intensity is :math:`\Lambda(t) = -\ln R(t)`.
+        """
+        return _MinimalRepairProcess(dist)
+
     def reliability(self,w,t0=0):
         r"""Probability of no event in :math:`(t_0,\,t_0+w]`.
 
@@ -725,3 +748,29 @@ class PowerLawNHPP(PoissonProcess):
             MU = np.insert(MU,0,np.nan)
         
         return ML,MU
+
+
+class _MinimalRepairProcess(PoissonProcess):
+    """NHPP built from a lifetime distribution. Use
+    ``PoissonProcess.from_distribution``; it has no free parameters to fit."""
+
+    def __init__(self,dist):
+        self.dist = dist
+        self.parameters = ()
+
+    def intensity(self,t):
+        return self.dist.hazard(t)
+
+    def cumulative_intensity(self,t1,t0=0):
+        t1 = np.asarray(t1,dtype=float)
+        t0 = np.asarray(t0,dtype=float)
+        return self.dist.log_reliability(t0) - self.dist.log_reliability(t1)
+
+    def fit(self,*args,**kwargs):
+        raise NotImplementedError(
+            "a process built from a distribution has no parameters of its own; "
+            "fit the distribution instead"
+        )
+
+    def fit_interval(self,*args,**kwargs):
+        return self.fit()

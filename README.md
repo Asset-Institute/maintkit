@@ -47,8 +47,9 @@ a_hat, b_hat = res.params
 src/maintkit/
     distributions.py            # Exponential, Weibull, ReliabilityFromHazard + frozen wrappers
     poisson_process.py          # PoissonProcess, HomogeneousPoissonProcess, PowerLawNHPP
+    renewal.py                  # RenewalProcess (renewal function)
     imperfect_maintenance.py    # ProportionalAgeReduction
-    maintenance_optimization.py # IntervalReplacement
+    maintenance_optimization.py # BlockReplacement (IntervalReplacement, legacy)
     probability_plotting.py     # ecdf, kaplan_meier, empirical_mean_cumulative_function, Weibull plots
     wiener.py                   # Wiener, RegulatedBrownianMotion degradation models
     gamma_process.py            # GammaProcess, HomogeneousGammaProcess, PowerLawGammaProcess, CustomGammaProcess

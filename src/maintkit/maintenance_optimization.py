@@ -1,4 +1,7 @@
+import warnings
+
 import numpy as np
+from scipy.optimize import minimize_scalar
 
 
 class IntervalReplacement:
@@ -68,7 +71,83 @@ class IntervalReplacement:
         return t,CR,idx_min
 
 
+class BlockReplacement:
+    r"""Preventive replacement at fixed intervals :math:`T, 2T, \dots`.
 
+    Each PM is assumed to make the unit as good as new, so every PM cycle is a
+    renewal cycle and the long-run cost rate is
 
-        
+    .. math::
+        C(T) = \frac{c_p + c_f\,M(T)}{T},
 
+    where :math:`M(T)` is the expected number of failures in a cycle. What
+    corrective maintenance does is captured entirely by ``failure_process``:
+
+    * ``RenewalProcess(dist)``: perfect CM, :math:`M = H` (classical block
+      replacement);
+    * ``PoissonProcess.from_distribution(dist)`` or any NHPP: minimal CM,
+      :math:`M = \Lambda` (periodic replacement with minimal repair).
+
+    Parameters
+    ----------
+    failure_process
+        Any object with a ``mean_cumulative_function(t)`` method.
+    cost_of_failure, cost_of_pm : float
+        :math:`c_f` and :math:`c_p`. Keyword-only, so they cannot be swapped.
+    """
+
+    def __init__(self, failure_process, *, cost_of_failure, cost_of_pm):
+        if not callable(getattr(failure_process, "mean_cumulative_function", None)):
+            raise TypeError(
+                "failure_process needs a mean_cumulative_function(t) method; "
+                "for a lifetime distribution use RenewalProcess(dist) (perfect "
+                "repair) or PoissonProcess.from_distribution(dist) (minimal repair)"
+            )
+        for name, value in (("cost_of_failure", cost_of_failure),
+                            ("cost_of_pm", cost_of_pm)):
+            if not value > 0:
+                raise ValueError(f"{name} must be positive, got {value}")
+        self.failure_process = failure_process
+        self.cf = float(cost_of_failure)
+        self.cpm = float(cost_of_pm)
+
+    def cost_rate(self, T):
+        """Long-run expected cost per unit time for PM interval ``T`` (> 0)."""
+        T = np.asarray(T, dtype=float)
+        if np.any(T <= 0):
+            raise ValueError("T must be positive")
+        M = np.asarray(self.failure_process.mean_cumulative_function(T), dtype=float)
+        C = (self.cpm + self.cf * M) / T
+        return C.item() if C.ndim == 0 else C
+
+    def optimal_timing(self, T_max, n_grid=1000):
+        """Minimise ``cost_rate`` over ``(0, T_max]``.
+
+        A grid search first, because :math:`C(T)` need not be unimodal (the
+        renewal function can oscillate), then a bounded scalar refinement
+        between the grid neighbours of the best point.
+
+        Returns ``(T_star, cost_rate_at_T_star)``. Warns if the minimum is at
+        ``T_max``: then there is no interior optimum in the range searched,
+        e.g. because the hazard is not increasing and running to failure is
+        cheaper.
+        """
+        T_max = float(T_max)
+        if not T_max > 0:
+            raise ValueError(f"T_max must be positive, got {T_max}")
+        grid = np.linspace(T_max / n_grid, T_max, n_grid)
+        C = self.cost_rate(grid)
+        k = int(np.argmin(C))
+        if k == n_grid - 1:
+            warnings.warn(
+                f"cost rate is smallest at T_max={T_max}; no interior optimum "
+                "in the range searched", RuntimeWarning, stacklevel=2
+            )
+            return T_max, float(C[k])
+        lo = grid[k - 1] if k > 0 else grid[0] / 2
+        hi = grid[k + 1]
+        res = minimize_scalar(self.cost_rate, bounds=(lo, hi), method="bounded",
+                              options={"xatol": 1e-10 * T_max})
+        if res.fun <= C[k]:
+            return float(res.x), float(res.fun)
+        return float(grid[k]), float(C[k])

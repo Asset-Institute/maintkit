@@ -7,7 +7,8 @@ Public API groups:
 * Recurrent-event (Poisson process) models
   (``PoissonProcess``, ``HomogeneousPoissonProcess``, ``PowerLawNHPP``).
 * Imperfect maintenance models (``ProportionalAgeReduction``).
-* Maintenance optimization (``IntervalReplacement``).
+* Renewal processes (``RenewalProcess``).
+* Maintenance optimization (``BlockReplacement``, ``IntervalReplacement``).
 * Nonparametric estimators and probability plotting
   (``ecdf``, ``kaplan_meier``, ``empirical_mean_cumulative_function``,
   ``weibull_probability_plot``).
@@ -29,7 +30,8 @@ from maintkit.poisson_process import (
     PowerLawNHPP,
 )
 from maintkit.imperfect_maintenance import ProportionalAgeReduction
-from maintkit.maintenance_optimization import IntervalReplacement
+from maintkit.renewal import RenewalProcess
+from maintkit.maintenance_optimization import BlockReplacement, IntervalReplacement
 from maintkit.probability_plotting import (
     ecdf,
     kaplan_meier,
@@ -66,6 +68,8 @@ __all__ = [
     "HomogeneousPoissonProcess",
     "PowerLawNHPP",
     "ProportionalAgeReduction",
+    "RenewalProcess",
+    "BlockReplacement",
     "IntervalReplacement",
     "ecdf",
     "kaplan_meier",
